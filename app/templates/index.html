@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{{ title }}</title>
+    <link rel="stylesheet" href="/static/style.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">WRITINGBOT</div>
+      <div class="toolbar" role="toolbar" aria-label="Formatting toolbar">
+        <button id="btn-h1" class="toolbtn" type="button" title="Heading">H1</button>
+        <button id="btn-h2" class="toolbtn" type="button" title="Subheading">H2</button>
+        <span class="sep"></span>
+        <button id="btn-bold" class="toolbtn" type="button" title="Bold"><strong>B</strong></button>
+        <button id="btn-italic" class="toolbtn" type="button" title="Italic"><em>I</em></button>
+      </div>
+
+      <div class="toggles">
+        <label class="toggle">
+          <input id="toggle-capture" type="checkbox" />
+          <span>Capture</span>
+        </label>
+        <label class="toggle">
+          <input id="toggle-ai" type="checkbox" />
+          <span>AI suggestions</span>
+        </label>
+      </div>
+    </header>
+
+    <main class="layout">
+      <section class="editor-wrap">
+        <div class="settings">
+          <label>
+            Interval (sec)
+            <input id="setting-interval" type="number" min="1" max="3600" value="{{ settings.capture_interval_sec }}" />
+          </label>
+          <label>
+            Font size (pt)
+            <input id="setting-fontsize" type="number" min="6" max="72" value="{{ settings.font_size_pt }}" />
+          </label>
+          <button id="btn-save-settings" type="button">Save settings</button>
+          <div id="status" class="status">Not captured yet.</div>
+        </div>
+
+        <div id="editor" class="editor" contenteditable="true" spellcheck="true" aria-label="Writing editor"></div>
+      </section>
+
+      <aside class="side">
+        <div class="side-head">
+          <div class="side-title">Insights</div>
+          <div class="side-sub">Updates when AI suggestions are on.</div>
+        </div>
+        <div id="suggestions" class="suggestions">
+          <div class="muted">Turn on AI suggestions to see recommendations.</div>
+        </div>
+      </aside>
+    </main>
+
+    <script>
+      window.__INITIAL_SETTINGS__ = {{ settings | tojson }};
+    </script>
+    <script src="/static/app.js"></script>
+  </body>
+</html>
+
