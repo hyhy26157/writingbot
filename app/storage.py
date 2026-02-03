@@ -40,6 +40,7 @@ def init_db() -> None:
             CREATE TABLE IF NOT EXISTS settings (
               document_id INTEGER PRIMARY KEY,
               capture_interval_sec INTEGER NOT NULL DEFAULT 5,
+              suggestion_interval_sec INTEGER NOT NULL DEFAULT 300,
               font_size_pt INTEGER NOT NULL DEFAULT 8,
               updated_at TEXT NOT NULL,
               FOREIGN KEY(document_id) REFERENCES documents(id)
@@ -92,6 +93,12 @@ def init_db() -> None:
             """
         )
 
+        # Lightweight migrations for existing DBs.
+        cols = conn.execute("PRAGMA table_info(settings);").fetchall()
+        col_names = {c["name"] for c in cols}
+        if "suggestion_interval_sec" not in col_names:
+            conn.execute("ALTER TABLE settings ADD COLUMN suggestion_interval_sec INTEGER NOT NULL DEFAULT 300;")
+
         doc = conn.execute("SELECT id FROM documents LIMIT 1;").fetchone()
         if doc is None:
             conn.execute(
@@ -100,8 +107,8 @@ def init_db() -> None:
             )
             document_id = conn.execute("SELECT id FROM documents LIMIT 1;").fetchone()["id"]
             conn.execute(
-                "INSERT INTO settings (document_id, capture_interval_sec, font_size_pt, updated_at) VALUES (?, ?, ?, ?);",
-                (document_id, 5, 8, _utc_now_iso()),
+                "INSERT INTO settings (document_id, capture_interval_sec, suggestion_interval_sec, font_size_pt, updated_at) VALUES (?, ?, ?, ?, ?);",
+                (document_id, 5, 300, 8, _utc_now_iso()),
             )
         conn.commit()
 
@@ -127,28 +134,37 @@ def get_document(document_id: int = 1) -> Optional[Document]:
 def get_settings(document_id: int = 1) -> dict[str, Any]:
     with connect() as conn:
         row = conn.execute(
-            "SELECT capture_interval_sec, font_size_pt, updated_at FROM settings WHERE document_id = ?;",
+            "SELECT capture_interval_sec, suggestion_interval_sec, font_size_pt, updated_at FROM settings WHERE document_id = ?;",
             (document_id,),
         ).fetchone()
         if row is None:
-            return {"capture_interval_sec": 5, "font_size_pt": 8, "updated_at": _utc_now_iso()}
+            return {
+                "capture_interval_sec": 5,
+                "suggestion_interval_sec": 300,
+                "font_size_pt": 8,
+                "updated_at": _utc_now_iso(),
+            }
         return dict(row)
 
 
-def update_settings(document_id: int, *, capture_interval_sec: int, font_size_pt: int) -> dict[str, Any]:
+def update_settings(
+    document_id: int, *, capture_interval_sec: int, suggestion_interval_sec: int, font_size_pt: int
+) -> dict[str, Any]:
     capture_interval_sec = max(1, min(int(capture_interval_sec), 3600))
+    suggestion_interval_sec = max(5, min(int(suggestion_interval_sec), 86400))
     font_size_pt = max(6, min(int(font_size_pt), 72))
     with connect() as conn:
         conn.execute(
             """
-            INSERT INTO settings (document_id, capture_interval_sec, font_size_pt, updated_at)
-            VALUES (?, ?, ?, ?)
+            INSERT INTO settings (document_id, capture_interval_sec, suggestion_interval_sec, font_size_pt, updated_at)
+            VALUES (?, ?, ?, ?, ?)
             ON CONFLICT(document_id) DO UPDATE SET
               capture_interval_sec=excluded.capture_interval_sec,
+              suggestion_interval_sec=excluded.suggestion_interval_sec,
               font_size_pt=excluded.font_size_pt,
               updated_at=excluded.updated_at;
             """,
-            (document_id, capture_interval_sec, font_size_pt, _utc_now_iso()),
+            (document_id, capture_interval_sec, suggestion_interval_sec, font_size_pt, _utc_now_iso()),
         )
         conn.commit()
     return get_settings(document_id)
@@ -237,6 +253,64 @@ def list_recent_snapshots(document_id: int, *, limit: int = 50) -> list[dict[str
         return out
 
 
+def list_recent_deltas(document_id: int, *, limit: int = 50) -> list[dict[str, Any]]:
+    limit = max(1, min(int(limit), 500))
+    with connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT id, created_at, prev_snapshot_id, delta_json, changed
+            FROM snapshots
+            WHERE document_id = ? AND compacted = 0 AND prev_snapshot_id IS NOT NULL
+            ORDER BY id DESC
+            LIMIT ?;
+            """,
+            (document_id, limit),
+        ).fetchall()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            out.append(
+                {
+                    "snapshot_id": int(r["id"]),
+                    "prev_snapshot_id": int(r["prev_snapshot_id"]),
+                    "created_at": r["created_at"],
+                    "changed": bool(r["changed"]),
+                    "delta": json.loads(r["delta_json"]) if r["delta_json"] else None,
+                }
+            )
+        out.reverse()
+        return out
+
+
+def list_deltas_since(document_id: int, *, since_iso: str, limit: int = 500) -> list[dict[str, Any]]:
+    limit = max(1, min(int(limit), 2000))
+    with connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT id, created_at, prev_snapshot_id, delta_json, changed
+            FROM snapshots
+            WHERE document_id = ?
+              AND compacted = 0
+              AND prev_snapshot_id IS NOT NULL
+              AND created_at >= ?
+            ORDER BY id ASC
+            LIMIT ?;
+            """,
+            (document_id, since_iso, limit),
+        ).fetchall()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            out.append(
+                {
+                    "snapshot_id": int(r["id"]),
+                    "prev_snapshot_id": int(r["prev_snapshot_id"]),
+                    "created_at": r["created_at"],
+                    "changed": bool(r["changed"]),
+                    "delta": json.loads(r["delta_json"]) if r["delta_json"] else None,
+                }
+            )
+        return out
+
+
 def get_latest_context(document_id: int, *, keep_last: int = 50) -> dict[str, Any]:
     keep_last = max(1, min(int(keep_last), 500))
     with connect() as conn:
@@ -285,6 +359,7 @@ def get_latest_context(document_id: int, *, keep_last: int = 50) -> dict[str, An
             )
         snapshots.reverse()
         return {"summaries": summaries, "snapshots": snapshots}
+
 
 
 def compact_old_snapshots(document_id: int, *, keep_last: int = 200, max_to_compact: int = 1000) -> Optional[dict[str, Any]]:
@@ -365,4 +440,3 @@ def compact_old_snapshots(document_id: int, *, keep_last: int = 200, max_to_comp
         )
         conn.commit()
         return {"start_snapshot_id": start_id, "end_snapshot_id": end_id, "summary": summary, "summary_text": summary_text}
-

@@ -1,5 +1,6 @@
 import difflib
-from datetime import datetime, timezone
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 from fastapi import FastAPI, Request
@@ -13,14 +14,15 @@ from .structure import html_to_plain_text, html_to_structure_json
 from .suggestions import generate_suggestions
 
 
-app = FastAPI(title="WRITINGBOT")
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    storage.init_db()
+    yield
+
+
+app = FastAPI(title="WRITINGBOT", lifespan=lifespan)
 templates = Jinja2Templates(directory="app/templates")
 app.mount("/static", StaticFiles(directory="app/static"), name="static")
-
-
-@app.on_event("startup")
-def _startup() -> None:
-    storage.init_db()
 
 
 def _utc_now_iso() -> str:
@@ -30,6 +32,7 @@ def _utc_now_iso() -> str:
 class SettingsIn(BaseModel):
     document_id: int = 1
     capture_interval_sec: int = Field(ge=1, le=3600)
+    suggestion_interval_sec: int = Field(ge=5, le=86400)
     font_size_pt: int = Field(ge=6, le=72)
 
 
@@ -71,6 +74,7 @@ def set_settings(payload: SettingsIn) -> JSONResponse:
     settings = storage.update_settings(
         payload.document_id,
         capture_interval_sec=payload.capture_interval_sec,
+        suggestion_interval_sec=payload.suggestion_interval_sec,
         font_size_pt=payload.font_size_pt,
     )
     return JSONResponse({"settings": settings})
@@ -151,12 +155,33 @@ def recent_snapshots(limit: int = 50) -> JSONResponse:
 
 
 @app.get("/api/suggestions")
-def suggestions(keep_last: int = 50) -> JSONResponse:
+def suggestions(keep_last: int = 50, window_sec: int = 300, max_deltas: int = 500) -> JSONResponse:
     context = storage.get_latest_context(1, keep_last=keep_last)
-    out = generate_suggestions(context)
-    out["context_meta"] = {
-        "snapshots_used": len(context.get("snapshots", [])),
-        "summaries_used": len(context.get("summaries", [])),
-    }
-    return JSONResponse(out)
-
+    window_sec = max(5, min(int(window_sec), 86400))
+    since_iso = (datetime.now(timezone.utc) - timedelta(seconds=window_sec)).isoformat()
+    deltas = storage.list_deltas_since(1, since_iso=since_iso, limit=max_deltas)
+    try:
+        out = generate_suggestions(context, deltas)
+        out["context_meta"] = {
+            "snapshots_used": len(context.get("snapshots", [])),
+            "summaries_used": len(context.get("summaries", [])),
+            "deltas_used": len(deltas),
+            "window_sec": window_sec,
+            "since": since_iso,
+        }
+        return JSONResponse(out)
+    except Exception as e:
+        return JSONResponse(
+            {
+                "error": "suggestions_failed",
+                "message": str(e),
+                "context_meta": {
+                    "snapshots_used": len(context.get("snapshots", [])),
+                    "summaries_used": len(context.get("summaries", [])),
+                    "deltas_used": len(deltas),
+                    "window_sec": window_sec,
+                    "since": since_iso,
+                },
+            },
+            status_code=500,
+        )

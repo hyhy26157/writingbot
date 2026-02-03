@@ -37,6 +37,16 @@
             <input id="setting-interval" type="number" min="1" max="3600" value="{{ settings.capture_interval_sec }}" />
           </label>
           <label>
+            AI interval (sec)
+            <input
+              id="setting-ai-interval"
+              type="number"
+              min="5"
+              max="86400"
+              value="{{ settings.suggestion_interval_sec }}"
+            />
+          </label>
+          <label>
             Font size (pt)
             <input id="setting-fontsize" type="number" min="6" max="72" value="{{ settings.font_size_pt }}" />
           </label>
@@ -64,4 +74,3 @@
     <script src="/static/app.js"></script>
   </body>
 </html>
-

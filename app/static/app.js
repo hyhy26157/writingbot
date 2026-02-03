@@ -8,6 +8,7 @@
   const toggleCapture = document.getElementById("toggle-capture");
   const toggleAi = document.getElementById("toggle-ai");
   const intervalInput = document.getElementById("setting-interval");
+  const aiIntervalInput = document.getElementById("setting-ai-interval");
   const fontSizeInput = document.getElementById("setting-fontsize");
   const saveSettingsBtn = document.getElementById("btn-save-settings");
 
@@ -21,8 +22,10 @@
     captureEnabled: JSON.parse(localStorage.getItem("wb.captureEnabled") || "true"),
     aiEnabled: JSON.parse(localStorage.getItem("wb.aiEnabled") || "false"),
     intervalSec: Number(localStorage.getItem("wb.intervalSec") || initial.capture_interval_sec || 5),
+    aiIntervalSec: Number(localStorage.getItem("wb.aiIntervalSec") || initial.suggestion_interval_sec || 300),
     fontSizePt: Number(localStorage.getItem("wb.fontSizePt") || initial.font_size_pt || 8),
     timerId: null,
+    aiTimerId: null,
     lastSnapshotId: null,
     lastSavedAt: null,
   };
@@ -88,11 +91,6 @@
       state.lastSavedAt = new Date().toLocaleTimeString();
       const changed = snap.changed ? "changed" : "unchanged";
       setStatus(`Snapshot #${state.lastSnapshotId} saved (${changed}) at ${state.lastSavedAt}.`);
-
-      if (state.aiEnabled) {
-        const sug = await getJson("/api/suggestions?keep_last=50");
-        renderSuggestions(sug);
-      }
     } catch (e) {
       setStatus(`Capture failed: ${e.message}`);
     }
@@ -101,6 +99,36 @@
   const restartTimer = () => {
     if (state.timerId) window.clearInterval(state.timerId);
     state.timerId = window.setInterval(captureOnce, state.intervalSec * 1000);
+  };
+
+  const fetchSuggestionsOnce = async () => {
+    if (!state.captureEnabled || !state.aiEnabled) return;
+    try {
+      const url = `/api/suggestions?keep_last=50&window_sec=${encodeURIComponent(
+        state.aiIntervalSec
+      )}&max_deltas=500`;
+      const sug = await getJson(url);
+      if (sug && sug.error) {
+        renderSuggestions({
+          suggestions: [{ type: "error", severity: "warning", message: sug.message || "Suggestions failed." }],
+        });
+      } else {
+        renderSuggestions(sug);
+      }
+    } catch (e) {
+      renderSuggestions({
+        suggestions: [{ type: "error", severity: "warning", message: `AI suggestions failed: ${e.message}` }],
+      });
+    }
+  };
+
+  const restartAiTimer = () => {
+    if (state.aiTimerId) window.clearInterval(state.aiTimerId);
+    if (!state.captureEnabled || !state.aiEnabled) {
+      state.aiTimerId = null;
+      return;
+    }
+    state.aiTimerId = window.setInterval(fetchSuggestionsOnce, state.aiIntervalSec * 1000);
   };
 
   const exec = (cmd, value = null) => {
@@ -122,6 +150,7 @@
     localStorage.setItem("wb.captureEnabled", JSON.stringify(state.captureEnabled));
     localStorage.setItem("wb.aiEnabled", JSON.stringify(state.aiEnabled));
     updateToggleState();
+    restartAiTimer();
   });
 
   toggleAi.addEventListener("change", () => {
@@ -133,26 +162,36 @@
     localStorage.setItem("wb.aiEnabled", JSON.stringify(state.aiEnabled));
     if (!state.aiEnabled) {
       renderSuggestions({ suggestions: [{ type: "note", severity: "info", message: "AI suggestions are off." }] });
+      restartAiTimer();
+      return;
     }
+    restartAiTimer();
+    fetchSuggestionsOnce();
   });
 
   saveSettingsBtn.addEventListener("click", async () => {
     const intervalSec = Number(intervalInput.value || 5);
+    const aiIntervalSec = Number(aiIntervalInput.value || 300);
     const fontSizePt = Number(fontSizeInput.value || 8);
     try {
       const out = await postJson("/api/settings", {
         document_id: state.documentId,
         capture_interval_sec: intervalSec,
+        suggestion_interval_sec: aiIntervalSec,
         font_size_pt: fontSizePt,
       });
       state.intervalSec = Number(out.settings.capture_interval_sec || intervalSec);
+      state.aiIntervalSec = Number(out.settings.suggestion_interval_sec || aiIntervalSec);
       state.fontSizePt = Number(out.settings.font_size_pt || fontSizePt);
       localStorage.setItem("wb.intervalSec", String(state.intervalSec));
+      localStorage.setItem("wb.aiIntervalSec", String(state.aiIntervalSec));
       localStorage.setItem("wb.fontSizePt", String(state.fontSizePt));
       intervalInput.value = String(state.intervalSec);
+      aiIntervalInput.value = String(state.aiIntervalSec);
       fontSizeInput.value = String(state.fontSizePt);
       setEditorFontSize(state.fontSizePt);
       restartTimer();
+      restartAiTimer();
       setStatus(`Settings saved. Capturing every ${state.intervalSec}s.`);
     } catch (e) {
       setStatus(`Save settings failed: ${e.message}`);
@@ -160,14 +199,15 @@
   });
 
   intervalInput.value = String(state.intervalSec);
+  aiIntervalInput.value = String(state.aiIntervalSec);
   fontSizeInput.value = String(state.fontSizePt);
   setEditorFontSize(state.fontSizePt);
   updateToggleState();
   restartTimer();
+  restartAiTimer();
   setStatus(`Ready. Capturing every ${state.intervalSec}s when Capture is on.`);
 
   window.setTimeout(() => {
     captureOnce();
   }, 250);
 })();
-

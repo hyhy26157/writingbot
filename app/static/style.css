@@ -125,7 +125,7 @@ body {
 }
 
 .settings input {
-  width: 80px;
+  width: 90px;
   border: 1px solid var(--border);
   background: var(--panel2);
   color: var(--text);
@@ -232,4 +232,3 @@ body {
     min-height: 260px;
   }
 }
-
